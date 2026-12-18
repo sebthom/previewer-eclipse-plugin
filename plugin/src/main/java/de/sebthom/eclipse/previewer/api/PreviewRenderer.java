@@ -7,6 +7,7 @@
 package de.sebthom.eclipse.previewer.api;
 
 import java.io.IOException;
+import java.util.List;
 
 import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.jface.text.IRegion;
@@ -67,6 +68,26 @@ public interface PreviewRenderer extends IDisposable {
          @SuppressWarnings("unused") final String elementId) throws IOException {
       // Navigation is optional; existing renderers do not need to supply source locations.
       return null;
+   }
+
+   /**
+    * Returns the outline of the last successful {@link #render(ContentSource, boolean)}.
+    * The host calls this on the render thread immediately after {@code render} returned {@code true}.
+    *
+    * @return the top-level outline entries, or null if the renderer provides no outline
+    */
+   default @Nullable List<OutlineEntry> getOutline() {
+      // Optional capability keeps existing renderer contributions compatible.
+      return null;
+   }
+
+   /**
+    * Reveals the outline entry with the given ID in the preview. Called on the SWT thread.
+    *
+    * @param targetId the {@link OutlineEntry#targetId()} of the selected entry
+    */
+   default void revealOutlineEntry(@SuppressWarnings("unused") final String targetId) {
+      // Optional capability keeps existing renderer contributions compatible.
    }
 
    float getZoom();

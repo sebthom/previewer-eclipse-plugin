@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.util.EnumSet;
+import java.util.List;
 
 import org.eclipse.core.runtime.preferences.InstanceScope;
 import org.eclipse.jdt.annotation.Nullable;
@@ -17,11 +18,13 @@ import org.eclipse.ui.texteditor.AbstractDecoratedTextEditorPreferenceConstants;
 
 import de.sebthom.eclipse.previewer.api.ContentSource;
 import de.sebthom.eclipse.previewer.api.HtmlPreviewRenderer;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.markdown.prefs.PluginPreferences;
 import de.sebthom.eclipse.previewer.markdown.preprocessor.MarkdownDiagramPreprocessor;
 import de.sebthom.eclipse.previewer.markdown.preprocessor.MarkdownDiagramPreprocessor.DiagramType;
 import de.sebthom.eclipse.previewer.markdown.renderer.CommonMarkRenderer;
 import de.sebthom.eclipse.previewer.markdown.renderer.GitHubMarkdownRenderer;
+import de.sebthom.eclipse.previewer.markdown.renderer.MarkdownOutline;
 import de.sebthom.eclipse.previewer.pikchr.PikchrRendering;
 import de.sebthom.eclipse.previewer.util.MiscUtils;
 import de.sebthom.eclipse.previewer.util.StringUtils;
@@ -108,6 +111,15 @@ public class MarkdownHtmlPreviewRenderer implements HtmlPreviewRenderer {
       highlightJS = Plugin.resources().extract(Constants.HIGHLIGHT_JS);
       mermaidJS = de.sebthom.eclipse.previewer.mermaid.Plugin.resources().extract(
          de.sebthom.eclipse.previewer.mermaid.Constants.MERMAID_JS);
+   }
+
+   /**
+    * Headings written as raw HTML are not listed. The GitHub Markdown API output is resolved through the {@code user-content-}
+    * id prefix when an entry is revealed.
+    */
+   @Override
+   public @Nullable List<OutlineEntry> computeOutline(final ContentSource source) throws IOException {
+      return MarkdownOutline.compute(source);
    }
 
    @Override

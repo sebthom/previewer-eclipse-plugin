@@ -9,6 +9,7 @@ package de.sebthom.eclipse.previewer.ui;
 import static net.sf.jstuff.core.validation.NullAnalysisHelper.*;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IResourceChangeEvent;
@@ -33,12 +34,14 @@ import org.eclipse.ui.IURIEditorInput;
 import org.eclipse.ui.PartInitException;
 import org.eclipse.ui.dialogs.PreferencesUtil;
 import org.eclipse.ui.part.EditorPart;
+import org.eclipse.ui.views.contentoutline.IContentOutlinePage;
 
 import de.sebthom.eclipse.commons.resources.Resources;
 import de.sebthom.eclipse.commons.ui.Buttons;
 import de.sebthom.eclipse.commons.ui.UI;
 import de.sebthom.eclipse.previewer.Constants;
 import de.sebthom.eclipse.previewer.Plugin;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.command.ToggleLivePreview;
 import de.sebthom.eclipse.previewer.util.ContentSources;
 
@@ -55,6 +58,8 @@ public final class PreviewEditor extends EditorPart {
    private @Nullable Path filePath;
 
    private PreviewComposite renderPane = lateNonNull();
+   private @Nullable PreviewOutlinePage outlinePage;
+   private @Nullable List<OutlineEntry> outline;
 
    private final IResourceChangeListener resourceListener = event -> {
       if (workspaceFile == null || event.getType() != IResourceChangeEvent.POST_CHANGE)
@@ -125,6 +130,13 @@ public final class PreviewEditor extends EditorPart {
       renderPane.setSourceNavigator(new SourceNavigation(renderPane, () -> this, asNonNull(getEditorSite().getActionBars()
          .getStatusLineManager())));
       renderPane.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+      renderPane.setOutlineListener(newOutline -> {
+         outline = newOutline;
+         final var page = outlinePage;
+         if (page != null) {
+            page.setOutline(newOutline);
+         }
+      });
       renderPane.showMessage("Rendering preview...");
 
       renderCurrent(false);
@@ -134,6 +146,22 @@ public final class PreviewEditor extends EditorPart {
    public void dispose() {
       ResourcesPlugin.getWorkspace().removeResourceChangeListener(resourceListener);
       super.dispose();
+   }
+
+   @Override
+   public <T> @Nullable T getAdapter(final @NonNullByDefault({}) Class<T> adapter) {
+      if (IContentOutlinePage.class.equals(adapter)) {
+         var page = outlinePage;
+         if (page == null) {
+            page = outlinePage = new PreviewOutlinePage(outline, targetId -> renderPane.revealOutlineEntry(targetId), disposed -> {
+               if (outlinePage == disposed) {
+                  outlinePage = null;
+               }
+            });
+         }
+         return adapter.cast(page);
+      }
+      return super.getAdapter(adapter);
    }
 
    @Override

@@ -7,6 +7,7 @@
 package de.sebthom.eclipse.previewer.markdown.renderer;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.util.List;
 
 import org.commonmark.ext.autolink.AutolinkExtension;
@@ -19,6 +20,7 @@ import org.commonmark.ext.heading.anchor.HeadingAnchorExtension;
 import org.commonmark.ext.image.attributes.ImageAttributesExtension;
 import org.commonmark.ext.ins.InsExtension;
 import org.commonmark.ext.task.list.items.TaskListItemsExtension;
+import org.commonmark.node.Node;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
 
@@ -50,6 +52,14 @@ public class CommonMarkRenderer implements MarkdownRenderer {
          YamlFrontMatterExtension.create());
       parser = Parser.builder().extensions(extensions).build();
       renderer = HtmlRenderer.builder().extensions(extensions).build();
+   }
+
+   /**
+    * Parses the Markdown exactly as {@link #markdownToHTML(ContentSource, Appendable)} does, so derived structures such as the
+    * outline agree with the rendered HTML.
+    */
+   public Node parse(final Reader reader) throws IOException {
+      return parser.parseReader(reader);
    }
 
    @Override
