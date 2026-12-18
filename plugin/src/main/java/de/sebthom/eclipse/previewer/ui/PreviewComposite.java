@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.mutable.MutableFloat;
@@ -47,6 +48,7 @@ import de.sebthom.eclipse.commons.ui.UI;
 import de.sebthom.eclipse.previewer.Constants;
 import de.sebthom.eclipse.previewer.Plugin;
 import de.sebthom.eclipse.previewer.api.ContentSource;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.api.PreviewRenderer;
 import de.sebthom.eclipse.previewer.prefs.PluginPreferences;
 import de.sebthom.eclipse.previewer.renderer.PreviewRendererExtension;
@@ -88,6 +90,9 @@ final class PreviewComposite extends Composite {
    private final StackLayout stack = new StackLayout();
    private final boolean openPreviewableLinksInPreviewEditor;
    private StyledText infoPanel;
+   // Accessed on the UI thread only
+   private @Nullable List<OutlineEntry> outline;
+   private @Nullable Consumer<@Nullable List<OutlineEntry>> outlineListener;
 
    static PreviewComposite forPreviewEditor(final Composite parent, final int style) {
       return new PreviewComposite(parent, style, true);
@@ -276,6 +281,7 @@ final class PreviewComposite extends Composite {
          if (previousSource == null || !previousSource.path().equals(source.path())) {
             // Do not let a file switch apply the previous file's still-visible choices to the new source.
             setRendererChoices(List.of(), null);
+            publishOutline(null);
          }
          currentSource = source;
          final var selected = selectedRenderers.get(source.path());
@@ -306,6 +312,7 @@ final class PreviewComposite extends Composite {
             return;
          try {
             if (matching.contains(rendererExt) && rendererExt.renderer.render(source, forceCacheUpdate)) {
+               final var rendererOutline = readOutline(rendererExt.renderer);
                updatePreview(request, () -> {
                   // Only browser renderers need the crash message behind their native control.
                   if (SystemUtils.IS_OS_WINDOWS && rendererExt.renderer instanceof ExtensibleHtmlPreviewRenderer && "edge".equals(
@@ -322,6 +329,7 @@ final class PreviewComposite extends Composite {
                      }
                   }
                   showStackElement(asNonNull(renderers.get(rendererExt)));
+                  publishOutline(rendererOutline);
                });
                return;
             }
@@ -342,6 +350,45 @@ final class PreviewComposite extends Composite {
       updatePreview(request, () -> showInfo(message));
    }
 
+   private static @Nullable List<OutlineEntry> readOutline(final PreviewRenderer renderer) {
+      try {
+         return renderer.getOutline();
+      } catch (final RuntimeException | LinkageError ex) {
+         // A broken outline must not turn a successful rendering into a failure.
+         Plugin.log().error(ex);
+         return null;
+      }
+   }
+
+   private void publishOutline(final @Nullable List<OutlineEntry> newOutline) {
+      outline = newOutline;
+      final var listener = outlineListener;
+      if (listener != null) {
+         listener.accept(newOutline);
+      }
+   }
+
+   /**
+    * @return the outline of the currently shown preview, or null if there is none. Must be called on the UI thread.
+    */
+   @Nullable
+   List<OutlineEntry> getOutline() {
+      return outline;
+   }
+
+   /**
+    * Registers the single listener that is notified on the UI thread whenever the outline changes or is cleared.
+    */
+   void setOutlineListener(final @Nullable Consumer<@Nullable List<OutlineEntry>> listener) {
+      outlineListener = listener;
+   }
+
+   void revealOutlineEntry(final String targetId) {
+      renderers.entrySet().stream() //
+         .filter(e -> e.getValue() == stack.topControl) //
+         .findFirst().ifPresent(e -> e.getKey().renderer.revealOutlineEntry(targetId));
+   }
+
    private void selectRenderer(final Combo combo) {
       final var source = currentSource;
       final int index = combo.getSelectionIndex();
@@ -352,6 +399,7 @@ final class PreviewComposite extends Composite {
       } else {
          selectedRenderers.put(source.path(), rendererChoices.get(index - 1));
       }
+      publishOutline(null);
       // Retry even unchanged content: a renderer may have cached its input before its previous attempt failed.
       render(source, true);
    }
@@ -436,6 +484,7 @@ final class PreviewComposite extends Composite {
    private void showInfo(final String markdown) {
       MiscUtils.setMarkdown(infoPanel, markdown);
       showStackElement(infoPanel);
+      publishOutline(null);
    }
 
    private void showStackElement(final Control control) {

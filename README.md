@@ -58,6 +58,13 @@ When a file supports multiple previews, use **Preview as** in the Preview view o
 For example, a TextMate `.tmLanguage.json` file can be shown as **TextMate Grammar** or **JSON Tree**.
 The choice is remembered per file while that view or editor remains open; **Automatic** restores the default selection.
 
+### Outline
+
+The Preview Editor provides content for Eclipse's **Outline** view.
+For Markdown files it lists the headings; selecting an entry scrolls the preview to that section.
+Headings written as raw HTML (e.g. `<h2>`) inside Markdown are not listed.
+The Preview view keeps using the outline of the linked text editor.
+
 ### JSON preview
 
 The JSON preview shows a read-only tree in both the Preview view and the Preview Editor.
@@ -176,6 +183,14 @@ For tree-based formats, extend
 It provides filtering, tree actions, refresh handling, state restoration and source navigation.
 Subclasses supply their own parsed model, JFace providers, entry IDs, source ranges and presentation;
 see [`JsonPreviewRenderer`](plugin-json/src/main/java/de/sebthom/eclipse/previewer/json/JsonPreviewRenderer.java) for an example.
+
+To contribute an outline to the Outline view of the Preview Editor:
+- An `HtmlPreviewRenderer` implements `computeOutline(ContentSource)` and returns a tree of
+  [`OutlineEntry`](plugin/src/main/java/de/sebthom/eclipse/previewer/api/OutlineEntry.java) objects.
+  Each `targetId` must be the `id` of an element in the HTML produced by `renderToHtml`.
+  The method is called on every render, even if the HTML was served from the render cache.
+- A `PreviewRenderer` implements `getOutline()`, which returns the outline of the last successful `render(...)`,
+  and `revealOutlineEntry(String targetId)`, which is called on the SWT thread when the user selects an entry.
 
 Set a `previewRenderer`'s `name` attribute to its display name in the **Preview as** chooser.
 For a general-purpose `previewRenderer`, set `fallback="true"` to try it after specialized contributions in **Automatic** mode.

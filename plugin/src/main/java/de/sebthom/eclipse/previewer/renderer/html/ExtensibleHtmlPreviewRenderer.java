@@ -31,6 +31,7 @@ import de.sebthom.eclipse.previewer.Constants;
 import de.sebthom.eclipse.previewer.Plugin;
 import de.sebthom.eclipse.previewer.api.ContentSource;
 import de.sebthom.eclipse.previewer.api.HtmlPreviewRenderer;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.api.PreviewRenderer;
 import de.sebthom.eclipse.previewer.cache.RenderCache;
 import de.sebthom.eclipse.previewer.cache.RenderCacheByLastModified;
@@ -84,6 +85,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
    private BrowserWrapper browser = lateNonNull();
    private @Nullable LocalFileLinkHandler localFileLinkHandler;
    private @Nullable Path currentRenderedContentPath;
+   private volatile @Nullable List<OutlineEntry> outline;
    private final IPropertyChangeListener onPreferenceChanged = event -> {
       if (PluginPreferences.PREF_OPEN_WEB_LINKS_EXTERNALLY.equals(event.getProperty())) {
          // The event arrives on the thread that changed the value. Read the value on the UI thread, where updates apply in
@@ -242,6 +244,34 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
    }
 
    @Override
+   public @Nullable List<OutlineEntry> getOutline() {
+      return outline;
+   }
+
+   @Override
+   public void revealOutlineEntry(final String targetId) {
+      browser.scrollToElement(targetId);
+   }
+
+   /**
+    * Not cached, because a render cache hit skips {@link HtmlPreviewRenderer#renderToHtml}. A failing outline must never break
+    * the rendering itself.
+    */
+   private @Nullable List<OutlineEntry> computeOutline(final ContentSource source) {
+      for (final var rendererExt : renderers) {
+         if (rendererExt.supports(source)) {
+            try {
+               return rendererExt.renderer.computeOutline(source);
+            } catch (final RuntimeException | IOException ex) {
+               Plugin.log().error(ex);
+               return null;
+            }
+         }
+      }
+      return null;
+   }
+
+   @Override
    public float getZoom() {
       final var pageStateKey = currentPageStateKey;
       if (pageStateKey == null)
@@ -321,6 +351,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
             : renderCache.computeIfAbsent(source, cacheFunction, "html");
 
       if (renderedContentPath != null) {
+         outline = computeOutline(source);
          navigateTo(source, renderedContentPath, true);
          return true;
       }
@@ -329,11 +360,13 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       // filesystem bridge that generated preview pages use for their validated SVG download controls.
       if (source.isSynced()) {
          if (passthroughHtmlRenderer.supports(source) || passthroughXmlRenderer.supports(source)) {
+            outline = null;
             navigateTo(source, path, false);
             return true;
          }
       } else {
          if (passthroughHtmlRenderer.supports(source)) {
+            outline = null;
             navigateTo(source, asNonNull(renderCache.computeIfAbsent(source, sourceArg -> {
                final var htmlBuilder = new StringBuilder();
                htmlBuilder.append(source.contentAsString());
@@ -344,6 +377,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
          }
 
          if (passthroughXmlRenderer.supports(source)) {
+            outline = null;
             navigateTo(source, asNonNull(renderCache.computeIfAbsent(source, sourceArg -> source.contentAsString(), "xml")), false);
             return true;
          }
