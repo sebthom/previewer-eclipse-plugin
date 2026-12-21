@@ -446,6 +446,42 @@ public final class BrowserWrapper implements IDisposable {
       UI.run(() -> browser.execute(String.format("window.scrollTo(%d, %d);", pos.get1(), pos.get2())));
    }
 
+   /**
+    * Scrolls the element with the given id into view. The {@code user-content-} variant covers ids that GitHub's Markdown API
+    * prefixes to avoid clashes with the page's own ids.
+    */
+   public void scrollToElement(final String id) {
+      final var jsId = toJsStringLiteral(id);
+      UI.run(() -> {
+         if (!browser.isDisposed()) {
+            browser.execute("var el = document.getElementById(" + jsId + ") || document.getElementById('user-content-' + " + jsId
+                  + "); if (el) el.scrollIntoView();");
+         }
+      });
+   }
+
+   static String toJsStringLiteral(final String value) {
+      final var sb = new StringBuilder(value.length() + 2).append('\'');
+      for (int i = 0; i < value.length(); i++) {
+         final char ch = value.charAt(i);
+         switch (ch) {
+            case '\\' -> sb.append("\\\\");
+            case '\'' -> sb.append("\\'");
+            case '\n' -> sb.append("\\n");
+            case '\r' -> sb.append("\\r");
+            case '<', '>', '&', '\u2028', '\u2029' -> sb.append(String.format("\\u%04x", (int) ch));
+            default -> {
+               if (ch < 0x20) {
+                  sb.append(String.format("\\u%04x", (int) ch));
+               } else {
+                  sb.append(ch);
+               }
+            }
+         }
+      }
+      return sb.append('\'').toString();
+   }
+
    public float getZoom() {
       return UI.supply(() -> {
          if (browser.evaluate("""
