@@ -26,6 +26,7 @@ import org.commonmark.renderer.NodeRenderer;
 import org.commonmark.renderer.html.HtmlNodeRendererContext;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.eclipse.jdt.annotation.NonNullByDefault;
+import org.eclipse.jdt.annotation.Nullable;
 
 /**
  * Implements GitHub's documented math forms for the offline CommonMark renderer.
@@ -35,7 +36,6 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
  *
  * @author Sebastian Thomschke
  */
-@NonNullByDefault({})
 final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.HtmlRendererExtension {
 
    private static final class BlockMath extends CustomBlock implements MathLiteral {
@@ -126,18 +126,19 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
          }
 
          @Override
+         @NonNullByDefault({})
          public Set<Character> getTriggerCharacters() {
             return Set.of('$');
          }
       }
 
-      private static ParsedInline none(final Scanner scanner, final Position originalPosition) {
+      private static @Nullable ParsedInline none(final Scanner scanner, final Position originalPosition) {
          // Custom parsers share the scanner, so failed speculative reads must not consume ordinary Markdown.
          scanner.setPosition(originalPosition);
          return ParsedInline.none();
       }
 
-      private static ParsedInline parseBacktickDelimited(final Scanner scanner, final Position originalPosition) {
+      private static @Nullable ParsedInline parseBacktickDelimited(final Scanner scanner, final Position originalPosition) {
          scanner.next(); // opening backtick
          final Position contentStart = scanner.position();
          while (scanner.hasNext()) {
@@ -158,7 +159,7 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
          return none(scanner, originalPosition);
       }
 
-      private static ParsedInline parseDisplay(final Scanner scanner, final Position originalPosition) {
+      private static @Nullable ParsedInline parseDisplay(final Scanner scanner, final Position originalPosition) {
          if (scanner.peek() == '$')
             return none(scanner, originalPosition); // Runs of three or more dollars are outside the documented syntax.
 
@@ -184,7 +185,7 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
          return none(scanner, originalPosition);
       }
 
-      private static ParsedInline parseInline(final Scanner scanner, final Position originalPosition) {
+      private static @Nullable ParsedInline parseInline(final Scanner scanner, final Position originalPosition) {
          final char first = scanner.peek();
          if (first == Scanner.END || Character.isWhitespace(first))
             return none(scanner, originalPosition);
@@ -201,9 +202,8 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
          int precedingBackslashes = 0;
          while (scanner.hasNext()) {
             final char current = scanner.peek();
-            if (current == '\n')
-               return none(scanner, originalPosition); // Single-dollar math is inline and must not absorb another Markdown line.
-            if (current == '`')
+            // Single-dollar math is inline and must not absorb another Markdown line.
+            if (current == '\n' || current == '`')
                // A speculative dollar opener can precede a code span; stop here so it cannot consume dollars owned by CommonMark's code parser.
                return none(scanner, originalPosition);
 
@@ -226,7 +226,7 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
       }
 
       @Override
-      public ParsedInline tryParse(final InlineParserState inlineParserState) {
+      public @Nullable ParsedInline tryParse(final @NonNullByDefault({}) InlineParserState inlineParserState) {
          final Scanner scanner = inlineParserState.scanner();
          final Position originalPosition = scanner.position();
          if (scanner.peekPreviousCodePoint() == '\\')
@@ -249,7 +249,8 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
    }
 
    @Override
-   public void extend(final HtmlRenderer.Builder rendererBuilder) {
+   @SuppressWarnings("null")
+   public void extend(final @NonNullByDefault({}) HtmlRenderer.Builder rendererBuilder) {
       rendererBuilder.nodeRendererFactory(MathHtmlNodeRenderer::new);
    }
 
