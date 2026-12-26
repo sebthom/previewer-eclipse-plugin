@@ -15,7 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.SystemUtils;
@@ -197,13 +196,6 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       }
    }
 
-   private static boolean isSameDocument(final URI left, final URI right) {
-      final String leftScheme = left.getScheme();
-      final String rightScheme = right.getScheme();
-      return (leftScheme == null ? rightScheme == null : leftScheme.equalsIgnoreCase(rightScheme)) //
-            && Objects.equals(left.getRawSchemeSpecificPart(), right.getRawSchemeSpecificPart());
-   }
-
    private boolean isSameDocumentNavigation(final URI target, final Path targetPath) {
       final URI current = MiscUtils.toURI(browser.getUrl());
       if (current == null)
@@ -213,7 +205,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       if (currentPath != null)
          return currentPath.equals(targetPath);
 
-      return isSameDocument(current, target);
+      return browser.isSameDocument(current, target);
    }
 
    /**

@@ -6,17 +6,17 @@
  */
 package de.sebthom.eclipse.previewer.ui;
 
-import static java.nio.charset.StandardCharsets.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardCopyOption.*;
 
 import java.io.IOException;
 import java.io.StringReader;
 import java.net.URI;
+import java.nio.charset.Charset;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiPredicate;
@@ -95,6 +95,7 @@ public final class BrowserWrapper implements IDisposable {
    }
 
    private final Browser browser;
+   private final Charset fileUrlCharset;
    private final BrowserLinkListener webLinkListener;
    private final Clipboard clipboard;
    private @Nullable URI svgSavingDocument;
@@ -111,6 +112,10 @@ public final class BrowserWrapper implements IDisposable {
     */
    BrowserWrapper(final Browser browser) {
       this.browser = browser;
+      // IE serializes local paths with the Windows code page. Sending it a UTF-8 URL can open a different file.
+      fileUrlCharset = SystemUtils.IS_OS_WINDOWS && "ie".equals(browser.getBrowserType()) //
+            ? Charset.forName(System.getProperty("native.encoding", Charset.defaultCharset().name()))
+            : UTF_8;
       clipboard = new Clipboard(browser.getDisplay());
       webLinkListener = new BrowserLinkListener(browser, (target, location) -> {
          final var handler = webLinkHandler;
@@ -286,11 +291,8 @@ public final class BrowserWrapper implements IDisposable {
       return document != null && shown != null && isSameDocument(document, shown);
    }
 
-   private static boolean isSameDocument(final URI left, final URI right) {
-      final String leftScheme = left.getScheme();
-      final String rightScheme = right.getScheme();
-      return (leftScheme == null ? rightScheme == null : leftScheme.equalsIgnoreCase(rightScheme)) && Objects.equals(left
-         .getRawSchemeSpecificPart(), right.getRawSchemeSpecificPart());
+   public boolean isSameDocument(final URI left, final URI right) {
+      return MiscUtils.isSameDocument(left, right, fileUrlCharset);
    }
 
    /**
@@ -366,6 +368,13 @@ public final class BrowserWrapper implements IDisposable {
             target = target.toRealPath(); // resolve 8.3 short paths, this is required to make save/restore BrowserScrollPos work reliably
          } catch (final IOException ex) {
             Plugin.log().error(ex);
+         }
+      }
+      if (SystemUtils.IS_OS_WINDOWS && enableSvgSaving) {
+         // Edge and IE uppercase the drive. Match their spelling without folding the rest of the trusted path.
+         final String path = target.toAbsolutePath().toString();
+         if (path.charAt(1) == ':' && Character.isLowerCase(path.charAt(0))) {
+            target = Path.of(Character.toUpperCase(path.charAt(0)) + path.substring(1));
          }
       }
       return navigateTo(target.toUri(), enableSvgSaving);

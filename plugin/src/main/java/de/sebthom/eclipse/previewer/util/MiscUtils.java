@@ -8,6 +8,7 @@ package de.sebthom.eclipse.previewer.util;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -36,6 +37,7 @@ import net.sf.jstuff.core.graphic.RGB;
 public final class MiscUtils {
 
    private static final HexFormat URI_ESCAPES = HexFormat.of().withUpperCase().withPrefix("%");
+   private static final Pattern NON_ASCII = Pattern.compile("[^\\p{ASCII}]+");
 
    private static final Pattern MARKDOWN_SPECIAL_CHAR_PATTERN = Pattern.compile("[\\\\*`]");
    private static final Pattern MARKDOWN_ESCAPE_PATTERN = Pattern.compile("\\\\([\\\\*`])");
@@ -228,6 +230,29 @@ public final class MiscUtils {
       if (ch == '%')
          return index + 2 < url.length() && HexFormat.isHexDigit(url.charAt(index + 1)) && HexFormat.isHexDigit(url.charAt(index + 2));
       return false;
+   }
+
+   /**
+    * Compares browser locations ignoring the fragment. A browser can escape literal Unicode in a file URI returned by
+    * {@link java.nio.file.Path#toUri()}. Keep existing escapes and queries intact when checking a preview's identity.
+    */
+   public static boolean isSameDocument(final URI left, final URI right, final Charset charset) {
+      final String leftScheme = left.getScheme();
+      final String rightScheme = right.getScheme();
+      if (leftScheme == null ? rightScheme != null : !leftScheme.equalsIgnoreCase(rightScheme))
+         return false;
+      final String first = left.getRawSchemeSpecificPart();
+      final String second = right.getRawSchemeSpecificPart();
+      return first.equals(second) || escapeNonAscii(first, charset).equals(escapeNonAscii(second, charset));
+   }
+
+   private static String escapeNonAscii(final String raw, final Charset charset) {
+      // Neither Unicode normalization nor lossy code page conversion may conflate distinct file names.
+      return NON_ASCII.matcher(raw).replaceAll(match -> {
+         final String text = match.group();
+         final byte[] bytes = text.getBytes(charset);
+         return text.equals(new String(bytes, charset)) ? URI_ESCAPES.formatHex(bytes) : text;
+      });
    }
 
    public static URI withoutFragment(final URI target) {
