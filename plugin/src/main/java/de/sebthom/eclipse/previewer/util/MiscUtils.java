@@ -29,11 +29,13 @@ import de.sebthom.eclipse.previewer.Plugin;
 import net.sf.jstuff.core.graphic.RGB;
 
 /**
+ * Provides preview message formatting, browser URI handling and SWT resource cleanup.
+ *
  * @author Sebastian Thomschke
  */
 public final class MiscUtils {
 
-   private static final String HEX_DIGITS = "0123456789ABCDEF";
+   private static final HexFormat URI_ESCAPES = HexFormat.of().withUpperCase().withPrefix("%");
 
    private static final Pattern MARKDOWN_SPECIAL_CHAR_PATTERN = Pattern.compile("[\\\\*`]");
    private static final Pattern MARKDOWN_ESCAPE_PATTERN = Pattern.compile("\\\\([\\\\*`])");
@@ -206,9 +208,7 @@ public final class MiscUtils {
          } else if (isLiteralURIChar(url, index, inQuery || inFragment)) {
             repaired.append((char) codePoint);
          } else {
-            for (final byte octet : new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8)) {
-               repaired.append('%').append(HEX_DIGITS.charAt(octet >> 4 & 0xF)).append(HEX_DIGITS.charAt(octet & 0xF));
-            }
+            URI_ESCAPES.formatHex(repaired, Character.toString(codePoint).getBytes(StandardCharsets.UTF_8));
          }
          index += Character.charCount(codePoint);
       }
