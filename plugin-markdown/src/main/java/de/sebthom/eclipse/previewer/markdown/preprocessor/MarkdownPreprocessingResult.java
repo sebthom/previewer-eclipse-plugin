@@ -15,7 +15,7 @@ import org.eclipse.jdt.annotation.NonNull;
 import de.sebthom.eclipse.previewer.api.ContentSource;
 
 /**
- * Carries Markdown content after source preprocessing and HTML replacements to apply after Markdown rendering.
+ * Carries preprocessed Markdown and replaces each rendered placeholder code block with its diagram.
  *
  * @author Sebastian Thomschke
  */
@@ -31,14 +31,17 @@ public record MarkdownPreprocessingResult(@NonNull ContentSource source, @NonNul
 
       String replaced = html.toString();
       for (final var entry : htmlReplacements.entrySet()) {
-         replaced = placeholderParagraphPattern(entry.getKey()).matcher(replaced).replaceAll(Matcher.quoteReplacement(entry.getValue()));
-         replaced = replaced.replace(entry.getKey(), entry.getValue());
+         replaced = placeholderBlockPattern(entry.getKey()).matcher(replaced).replaceAll(Matcher.quoteReplacement(entry.getValue()));
       }
       html.setLength(0);
       html.append(replaced);
    }
 
-   private static Pattern placeholderParagraphPattern(final String placeholder) {
-      return Pattern.compile("<p(?:\\s+[^>]*)?>\\s*" + Pattern.quote(placeholder) + "\\s*</p>");
+   private static Pattern placeholderBlockPattern(final String placeholder) {
+      final var token = "\\s*" + Pattern.quote(placeholder) + "\\s*";
+      final var code = "<pre\\b[^>]*>\\s*<code\\b[^>]*>" + token + "</code>\\s*</pre>";
+      // GitHub can repeat the indented token in a clipboard attribute. Replace the whole wrapper in that case.
+      final var snippet = "<div\\b[^>]*\\sdata-snippet-clipboard-copy-content=\"" + token + "\"[^>]*>\\s*" + code + "\\s*</div>";
+      return Pattern.compile(snippet + "|" + code);
    }
 }

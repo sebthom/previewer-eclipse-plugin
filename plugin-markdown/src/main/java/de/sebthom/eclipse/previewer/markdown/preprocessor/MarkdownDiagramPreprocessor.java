@@ -39,7 +39,7 @@ import de.sebthom.eclipse.previewer.pikchr.PikchrRendering;
 import de.sebthom.eclipse.previewer.plantuml.PlantUmlRendering;
 
 /**
- * Replaces supported diagram fenced code blocks in Markdown with renderer-specific HTML placeholders.
+ * Keeps supported Markdown diagram fences in place while substituting a placeholder for their language and contents.
  *
  * @author Sebastian Thomschke
  */
@@ -48,7 +48,7 @@ public final class MarkdownDiagramPreprocessor {
    /**
     * Captures a validated Markdown source range and the diagram data required to replace it.
     */
-   private record Candidate(int start, int end, @NonNull String indentation, @NonNull DiagramFence fence, @NonNull String source) {
+   private record Candidate(int start, int end, @NonNull String linePrefix, @NonNull DiagramFence fence, @NonNull String source) {
    }
 
    /**
@@ -216,17 +216,6 @@ public final class MarkdownDiagramPreprocessor {
       return "@startuml\n" + stripTrailingLineBreaks(source) + "\n@enduml\n";
    }
 
-   private static boolean hasClosingFence(final String markdown, final char fenceChar, final int fenceLength) {
-      int lineStart = nextLineStart(markdown, lineEnd(markdown, 0));
-      while (lineStart < markdown.length()) {
-         final int lineEnd = lineEnd(markdown, lineStart);
-         if (isClosingFence(markdown.substring(lineStart, lineEnd), fenceChar, fenceLength))
-            return true;
-         lineStart = nextLineStart(markdown, lineEnd);
-      }
-      return false;
-   }
-
    private static boolean hasPlantUmlDelimiters(final String source) {
       boolean hasStart = false;
       boolean hasEnd = false;
@@ -294,7 +283,8 @@ public final class MarkdownDiagramPreprocessor {
             final String placeholder = PLACEHOLDER_PREFIX + idx + "_" + candidate.fence.type.name().toLowerCase(Locale.ROOT) + "_" + Integer
                .toUnsignedString(candidate.source.hashCode(), 36);
             placeholders.put(placeholder, replacementHtml);
-            processedMarkdown.replace(candidate.start, candidate.end, candidate.indentation + placeholder);
+            // A bare token can become part of an adjacent Setext heading. Extra blank lines would loosen tight lists.
+            processedMarkdown.replace(candidate.start, candidate.end, candidate.linePrefix + placeholder + candidate.linePrefix);
          } catch (final IOException | RuntimeException ex) {
             Plugin.log().debug(ex);
          }
@@ -350,11 +340,17 @@ public final class MarkdownDiagramPreprocessor {
          return null;
 
       final String info = firstLine.substring(fenceEnd).trim();
+      final int lastLineStart = Math.max(candidateMarkdown.lastIndexOf('\n'), candidateMarkdown.lastIndexOf('\r')) + 1;
+      final String lastLine = candidateMarkdown.substring(lastLineStart);
       // Source spans must cover the complete fenced block; otherwise replacing the range could corrupt the Markdown.
-      if (!fence.equals(DiagramFence.fromInfo(info)) || !hasClosingFence(candidateMarkdown, fenceChar, fenceLength))
+      if (!fence.equals(DiagramFence.fromInfo(info)) || !isClosingFence(lastLine, fenceChar, fenceLength))
          return null;
 
-      return new Candidate(range.start(), range.end(), firstLine.substring(0, fenceStart), fence, asNonNull(block.getLiteral()));
+      // Reuse the closing line's indentation so the token remains inside its list item, even if the opener starts with "- ".
+      final String newline = candidateMarkdown.substring(firstLine.length(), nextLineStart(candidateMarkdown, firstLine.length()));
+      final int indent = skipUpToThreeLeadingSpaces(lastLine);
+      return new Candidate(range.start() + fenceEnd, range.start() + lastLineStart + indent, newline + lastLine.substring(0, indent), fence,
+         asNonNull(block.getLiteral()));
    }
 
    private MarkdownDiagramPreprocessor() {
