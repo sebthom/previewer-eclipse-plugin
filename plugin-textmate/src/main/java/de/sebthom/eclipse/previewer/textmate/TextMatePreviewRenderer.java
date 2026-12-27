@@ -59,6 +59,7 @@ import org.eclipse.tm4e.ui.themes.ITheme;
 import de.sebthom.eclipse.commons.ui.UI;
 import de.sebthom.eclipse.previewer.api.ContentSource;
 import de.sebthom.eclipse.previewer.api.PreviewRenderer;
+import net.sf.jstuff.core.security.Hash;
 
 /**
  * Previews TextMate grammars using editable sample text and a selectable highlighting theme.
@@ -137,7 +138,7 @@ public class TextMatePreviewRenderer implements PreviewRenderer {
    private @Nullable Path lastPath;
    private long lastModified;
    private boolean lastSynced;
-   private int lastContentHash;
+   private @Nullable String lastContentHash;
 
    private final IDocumentListener placeholderUpdatingDocumentListener = new IDocumentListener() {
       @Override
@@ -340,26 +341,27 @@ public class TextMatePreviewRenderer implements PreviewRenderer {
    @Override
    public boolean render(final ContentSource source, final boolean forceCacheUpdate) throws IOException {
       final Path path = source.path();
+      // A failed forced refresh must allow a retry even if reading the input itself fails.
+      if (forceCacheUpdate && Objects.equals(lastPath, path)) {
+         lastPath = null;
+      }
       final boolean isSynced = source.isSynced();
 
       String content = null;
       long modified = 0L;
-      int contentHash = 0;
+      String contentHash = null;
       if (isSynced) {
          modified = source.lastModified();
       } else {
          content = source.contentAsString();
-         contentHash = content.hashCode();
+         // Avoid String.hashCode() collisions without retaining the entire grammar.
+         contentHash = Hash.SHA256.hash(content);
       }
 
       final boolean needsUpdate = forceCacheUpdate //
             || lastSynced != isSynced //
-            || (isSynced ? lastModified != modified : lastContentHash != contentHash) //
+            || (isSynced ? lastModified != modified : !Objects.equals(lastContentHash, contentHash)) //
             || !Objects.equals(lastPath, path);
-      lastPath = path;
-      lastModified = modified;
-      lastSynced = isSynced;
-      lastContentHash = contentHash;
 
       // always claim we can render these sources (extension filtering happens at extension layer)
       if (!needsUpdate)
@@ -373,17 +375,27 @@ public class TextMatePreviewRenderer implements PreviewRenderer {
 
       final String sampleText = getSampleText(grammar.getScopeName());
 
-      UI.run(() -> {
+      // Keep the edited sample usable if another grammar fails to load. Once the viewer starts changing,
+      // a partial failure must force a retry for either grammar.
+      lastPath = null;
+      final boolean applied = UI.supply(() -> {
          // The preview can close during grammar loading, and JFace clears the viewer's text widget on disposal.
          final var textWidget = viewer.getTextWidget();
          if (textWidget == null || textWidget.isDisposed() || themeLink.isDisposed())
-            return;
+            return false;
 
          reconciler.setGrammar(grammar);
          setTheme(selectedTheme);
          asNonNull(viewer.getDocument()).set(sampleText);
          applyZoom();
+         return true;
       });
+      if (applied) {
+         lastModified = modified;
+         lastSynced = isSynced;
+         lastContentHash = contentHash;
+         lastPath = path;
+      }
       return true;
    }
 
