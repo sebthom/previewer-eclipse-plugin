@@ -374,6 +374,11 @@ public class TextMatePreviewRenderer implements PreviewRenderer {
       final String sampleText = getSampleText(grammar.getScopeName());
 
       UI.run(() -> {
+         // The preview can close during grammar loading, and JFace clears the viewer's text widget on disposal.
+         final var textWidget = viewer.getTextWidget();
+         if (textWidget == null || textWidget.isDisposed() || themeLink.isDisposed())
+            return;
+
          reconciler.setGrammar(grammar);
          setTheme(selectedTheme);
          asNonNull(viewer.getDocument()).set(sampleText);

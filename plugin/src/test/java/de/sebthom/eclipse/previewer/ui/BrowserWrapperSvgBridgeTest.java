@@ -37,6 +37,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import de.sebthom.eclipse.previewer.Constants;
 import de.sebthom.eclipse.previewer.util.MiscUtils;
+import net.sf.jstuff.core.collection.tuple.Tuple2;
 
 /**
  * Checks that SVG saving and outline navigation stay bound to the generated preview document.
@@ -167,6 +168,9 @@ class BrowserWrapperSvgBridgeTest {
       final var scrollPos = current.getScrollPos();
       assertEquals(0, scrollPos.get1());
       assertEquals(0, scrollPos.get2());
+      assertAll( //
+         () -> assertDoesNotThrow(() -> current.setScrollPos(Tuple2.create(10, 20))), //
+         () -> assertDoesNotThrow(() -> current.setZoom(1.5f)));
       assertTrue(current.navigateTo(first, true).toCompletableFuture().isCancelled());
    }
 

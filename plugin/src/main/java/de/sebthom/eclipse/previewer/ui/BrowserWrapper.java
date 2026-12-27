@@ -593,7 +593,11 @@ public final class BrowserWrapper implements IDisposable {
    }
 
    public void setScrollPos(final Tuple2<Integer, Integer> pos) {
-      UI.run(() -> browser.execute(String.format("window.scrollTo(%d, %d);", pos.get1(), pos.get2())));
+      UI.run(() -> {
+         if (!browser.isDisposed()) {
+            browser.execute(String.format("window.scrollTo(%d, %d);", pos.get1(), pos.get2()));
+         }
+      });
    }
 
    /**
@@ -677,7 +681,11 @@ public final class BrowserWrapper implements IDisposable {
    }
 
    public void setZoom(final float zoom) {
-      UI.run(() -> browser.execute("document.body.style.transform = 'scale(" + zoom + ")';document.body.style.transformOrigin = '0 0';"));
+      UI.run(() -> {
+         if (!browser.isDisposed()) {
+            browser.execute("document.body.style.transform = 'scale(" + zoom + ")';document.body.style.transformOrigin = '0 0';");
+         }
+      });
    }
 
    @Override
