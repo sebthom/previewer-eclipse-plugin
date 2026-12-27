@@ -20,9 +20,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.SystemUtils;
-import org.apache.commons.lang3.mutable.MutableFloat;
 import org.eclipse.core.filesystem.EFS;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.ResourcesPlugin;
@@ -47,6 +47,7 @@ import de.sebthom.eclipse.commons.ui.UI;
 import de.sebthom.eclipse.previewer.Constants;
 import de.sebthom.eclipse.previewer.Plugin;
 import de.sebthom.eclipse.previewer.api.ContentSource;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.api.PreviewRenderer;
 import de.sebthom.eclipse.previewer.prefs.PluginPreferences;
 import de.sebthom.eclipse.previewer.renderer.PreviewRendererExtension;
@@ -88,6 +89,8 @@ final class PreviewComposite extends Composite {
    private final StackLayout stack = new StackLayout();
    private final boolean openPreviewableLinksInPreviewEditor;
    private StyledText infoPanel;
+   // Accessed on the UI thread only
+   private @Nullable Consumer<@Nullable List<OutlineEntry>> outlineListener;
 
    static PreviewComposite forPreviewEditor(final Composite parent, final int style) {
       return new PreviewComposite(parent, style, true);
@@ -161,13 +164,17 @@ final class PreviewComposite extends Composite {
       disposing.forEach(rendererExt -> MiscUtils.disposeOrLog(rendererExt.renderer));
    }
 
-   @SuppressWarnings("all")
+   private @Nullable PreviewRenderer getActiveRenderer() {
+      for (final var entry : renderers.entrySet()) {
+         if (entry.getValue() == stack.topControl)
+            return entry.getKey().renderer;
+      }
+      return null;
+   }
+
    float getZoom() {
-      final var zoom = new MutableFloat(1);
-      renderers.entrySet().stream() //
-         .filter(e -> e.getValue() == stack.topControl) //
-         .findFirst().ifPresent(e -> zoom.setValue(e.getKey().renderer.getZoom()));
-      return zoom.floatValue();
+      final var renderer = getActiveRenderer();
+      return renderer == null ? 1 : renderer.getZoom();
    }
 
    private void loadRenderers(final IConfigurationElement[] rendererConfigurations) {
@@ -276,24 +283,28 @@ final class PreviewComposite extends Composite {
          if (previousSource == null || !previousSource.path().equals(source.path())) {
             // Do not let a file switch apply the previous file's still-visible choices to the new source.
             setRendererChoices(List.of(), null);
+            publishOutline(null);
          }
          currentSource = source;
          final var selected = selectedRenderers.get(source.path());
          final var available = List.copyOf(renderers.keySet());
+         // Capture demand on SWT. The linked Preview view never publishes an outline for its text editor.
+         final boolean withOutline = outlineListener != null;
          // Serialize renderer calls without blocking SWT. Some renderers own mutable caches, and an older call must
          // finish before a newer call can update the same controls. Superseded queued requests are skipped below.
-         renderTask = renderTask.thenRunAsync(() -> render(source, forceCacheUpdate, selected, available, request)).exceptionally(ex -> {
-            Plugin.log().error(ex);
-            updatePreview(request, () -> showInfo("Failed to prepare preview: **" + escapeMarkdown(source.path()) + "**\n\n"
-                  + escapeMarkdown(ex.getMessage())));
-            return null;
-         });
+         renderTask = renderTask.thenRunAsync(() -> render(source, forceCacheUpdate, selected, available, request, withOutline))
+            .exceptionally(ex -> {
+               Plugin.log().error(ex);
+               updatePreview(request, () -> showInfo("Failed to prepare preview: **" + escapeMarkdown(source.path()) + "**\n\n"
+                     + escapeMarkdown(ex.getMessage())));
+               return null;
+            });
       });
    }
 
    private void render(final ContentSource source, final boolean forceCacheUpdate,
          final @Nullable PreviewRendererExtension<PreviewRenderer> selected,
-         final List<PreviewRendererExtension<PreviewRenderer>> available, final long request) {
+         final List<PreviewRendererExtension<PreviewRenderer>> available, final long request, final boolean withOutline) {
       if (renderRequests.get() != request)
          return;
       final var matching = available.stream().filter(renderer -> supports(renderer, source)).toList();
@@ -305,12 +316,18 @@ final class PreviewComposite extends Composite {
          if (renderRequests.get() != request)
             return;
          try {
-            if (matching.contains(rendererExt) && rendererExt.renderer.render(source, forceCacheUpdate)) {
+            final var renderer = rendererExt.renderer;
+            if (matching.contains(rendererExt) && (renderer instanceof final ExtensibleHtmlPreviewRenderer html //
+                  ? html.render(source, forceCacheUpdate, withOutline)
+                  : renderer.render(source, forceCacheUpdate))) {
+               final var rendererOutline = withOutline && renderRequests.get() == request //
+                     ? readOutline(renderer, ex -> Plugin.log().error(ex)) //
+                     : null;
                updatePreview(request, () -> {
                   // Only browser renderers need the crash message behind their native control.
                   if (SystemUtils.IS_OS_WINDOWS && rendererExt.renderer instanceof ExtensibleHtmlPreviewRenderer && "edge".equals(
                      PluginPreferences.getWebView())) {
-                     showInfo(MARKDOWN_WEBVIEW_CRASHED);
+                     prepareBrowserFallback();
                   }
                   if (selected == null) {
                      final String automaticLabel = "Automatic (" + rendererExt.name + ")";
@@ -322,6 +339,7 @@ final class PreviewComposite extends Composite {
                      }
                   }
                   showStackElement(asNonNull(renderers.get(rendererExt)));
+                  publishOutline(rendererOutline);
                });
                return;
             }
@@ -342,6 +360,39 @@ final class PreviewComposite extends Composite {
       updatePreview(request, () -> showInfo(message));
    }
 
+   static @Nullable List<OutlineEntry> readOutline(final PreviewRenderer renderer, final Consumer<Throwable> onFailure) {
+      try {
+         // A renderer may reuse its root list. Snapshot it before handing the tree to the UI thread.
+         final var entries = renderer.getOutline();
+         return entries == null ? null : List.copyOf(entries);
+      } catch (final RuntimeException | LinkageError | StackOverflowError ex) {
+         // A broken outline must not turn a successful rendering into a failure.
+         onFailure.accept(ex);
+         return null;
+      }
+   }
+
+   private void publishOutline(final @Nullable List<OutlineEntry> newOutline) {
+      final var listener = outlineListener;
+      if (listener != null) {
+         listener.accept(newOutline);
+      }
+   }
+
+   /**
+    * Registers the single listener that is notified on the UI thread whenever the outline changes or is cleared.
+    */
+   void setOutlineListener(final @Nullable Consumer<@Nullable List<OutlineEntry>> listener) {
+      outlineListener = listener;
+   }
+
+   void revealOutlineEntry(final String targetId) {
+      final var renderer = getActiveRenderer();
+      if (renderer != null) {
+         renderer.revealOutlineEntry(targetId);
+      }
+   }
+
    private void selectRenderer(final Combo combo) {
       final var source = currentSource;
       final int index = combo.getSelectionIndex();
@@ -352,6 +403,7 @@ final class PreviewComposite extends Composite {
       } else {
          selectedRenderers.put(source.path(), rendererChoices.get(index - 1));
       }
+      publishOutline(null);
       // Retry even unchanged content: a renderer may have cached its input before its previous attempt failed.
       render(source, true);
    }
@@ -409,9 +461,10 @@ final class PreviewComposite extends Composite {
    }
 
    void setZoom(final float zoom) {
-      renderers.entrySet().stream() //
-         .filter(e -> e.getValue() == stack.topControl) //
-         .findFirst().ifPresent(e -> e.getKey().renderer.setZoom(zoom));
+      final var renderer = getActiveRenderer();
+      if (renderer != null) {
+         renderer.setZoom(zoom);
+      }
    }
 
    void showMessage(final String markdown) {
@@ -433,7 +486,17 @@ final class PreviewComposite extends Composite {
       return MiscUtils.escapeMarkdown(String.valueOf(value));
    }
 
+   void prepareBrowserFallback() {
+      // This panel sits behind a successful Edge preview. Clearing the outline here would reset its tree on every save.
+      showInfoPanel(MARKDOWN_WEBVIEW_CRASHED);
+   }
+
    private void showInfo(final String markdown) {
+      showInfoPanel(markdown);
+      publishOutline(null);
+   }
+
+   private void showInfoPanel(final String markdown) {
       MiscUtils.setMarkdown(infoPanel, markdown);
       showStackElement(infoPanel);
    }

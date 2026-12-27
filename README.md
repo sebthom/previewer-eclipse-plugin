@@ -58,6 +58,18 @@ When a file supports multiple previews, use **Preview as** in the Preview view o
 For example, a TextMate `.tmLanguage.json` file can be shown as **TextMate Grammar** or **JSON Tree**.
 The choice is remembered per file while that view or editor remains open; **Automatic** restores the default selection.
 
+### Outline
+
+The Preview Editor provides content for Eclipse's **Outline** view.
+For Markdown files it lists the headings, including inline math.
+Select a heading to scroll the preview to that section.
+Refreshing the same document preserves expansion and selection for headings that keep their IDs.
+The outline skips headings inside footnote definitions and headings written as raw HTML (e.g. `<h2>`).
+
+If you follow a web link inside Preview, outline navigation stops until the generated preview is shown again.
+Use the browser's **Back** action or **Refresh** to return to the preview.
+The Preview view keeps using the outline of the linked text editor.
+
 ### JSON preview
 
 The JSON preview shows a read-only tree in both the Preview view and the Preview Editor.
@@ -176,6 +188,18 @@ For tree-based formats, extend
 It provides filtering, tree actions, refresh handling, state restoration and source navigation.
 Subclasses supply their own parsed model, JFace providers, entry IDs, source ranges and presentation;
 see [`JsonPreviewRenderer`](plugin-json/src/main/java/de/sebthom/eclipse/previewer/json/JsonPreviewRenderer.java) for an example.
+
+The Preview Editor requests a tree of [`OutlineEntry`](plugin/src/main/java/de/sebthom/eclipse/previewer/api/OutlineEntry.java)
+objects on the render thread.
+Give each entry a unique `targetId` that stays stable across refreshes.
+The linked Preview view skips outline extraction.
+
+- An `HtmlPreviewRenderer` for text documents overrides `computeOutline(ContentSource)`.
+  The editor uses the same text snapshot for HTML and outline generation.
+  It requests the outline even when it reuses the last HTML page cached by that editor.
+  Each `targetId` must identify an element in the generated HTML.
+- A `PreviewRenderer` implements `getOutline()` for the last successful `render(...)` and
+  `revealOutlineEntry(String targetId)` to show the selected entry on the SWT thread.
 
 Set a `previewRenderer`'s `name` attribute to its display name in the **Preview as** chooser.
 For a general-purpose `previewRenderer`, set `fallback="true"` to try it after specialized contributions in **Automatic** mode.

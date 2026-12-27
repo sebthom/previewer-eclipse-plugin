@@ -111,7 +111,7 @@ final class GitHubMathExtension implements Parser.ParserExtension, HtmlRenderer.
       }
    }
 
-   private interface MathLiteral {
+   interface MathLiteral {
       boolean display();
 
       String literal();

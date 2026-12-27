@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.eclipse.core.runtime.content.IContentType;
 import org.eclipse.jdt.annotation.NonNull;
@@ -25,8 +26,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import de.sebthom.eclipse.previewer.api.ContentSource;
+import de.sebthom.eclipse.previewer.api.OutlineEntry;
 import de.sebthom.eclipse.previewer.markdown.preprocessor.MarkdownDiagramPreprocessor.DiagramType;
 import de.sebthom.eclipse.previewer.markdown.renderer.CommonMarkRenderer;
+import de.sebthom.eclipse.previewer.markdown.renderer.MarkdownOutline;
 
 /**
  * Verifies diagram fence detection, Markdown block boundaries, and the no-op path when preprocessing is disabled.
@@ -125,6 +128,23 @@ class MarkdownDiagramPreprocessorTest {
       assertEquals(-1, html.indexOf("<pre>"));
       assertEquals(-1, html.indexOf("PREVIEWER_DIAGRAM_BLOCK_"));
       return html.toString();
+   }
+
+   @Test
+   void keepsAnAdjacentSetextHeadingAndItsDuplicateAlignedWithTheOutline() throws IOException {
+      final var source = new TestContentSource("~~~pikchr\nbox\n~~~\nTitle\n===\n# Title\n");
+      final var outline = MarkdownOutline.compute(source);
+      assertEquals(List.of(new OutlineEntry("Title", "title"), new OutlineEntry("Title", "title-1")), outline);
+
+      final var html = renderPikchr(source);
+      final var headings = Pattern.compile("<h1 id=\"([^\"]+)\"[^>]*>(.*?)</h1>", Pattern.DOTALL).matcher(html);
+      for (final var entry : outline) {
+         assertTrue(headings.find());
+         assertEquals(entry.targetId(), headings.group(1));
+         assertEquals(entry.label(), headings.group(2));
+      }
+      assertFalse(headings.find());
+      assertTrue(html.indexOf("previewer-pikchr-diagram") < html.indexOf("<h1 "));
    }
 
    @Test

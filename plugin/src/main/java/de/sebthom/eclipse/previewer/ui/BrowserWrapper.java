@@ -17,6 +17,8 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiPredicate;
@@ -38,7 +40,6 @@ import org.eclipse.swt.browser.LocationAdapter;
 import org.eclipse.swt.browser.LocationEvent;
 import org.eclipse.swt.browser.ProgressAdapter;
 import org.eclipse.swt.browser.ProgressEvent;
-import org.eclipse.swt.browser.ProgressListener;
 import org.eclipse.swt.dnd.Clipboard;
 import org.eclipse.swt.dnd.TextTransfer;
 import org.eclipse.swt.dnd.Transfer;
@@ -99,8 +100,11 @@ public final class BrowserWrapper implements IDisposable {
    private final BrowserLinkListener webLinkListener;
    private final Clipboard clipboard;
    private @Nullable URI svgSavingDocument;
+   private @Nullable URI previewDocument;
+   private @Nullable Navigation pendingNavigation;
    private @Nullable BrowserFunction saveSvgFunction;
    private @Nullable Predicate<URI> shouldOverrideNavigation;
+   private @Nullable BiPredicate<URI, URI> retiredPageCheck;
    private @Nullable BiPredicate<URI, String> webLinkHandler;
 
    public BrowserWrapper(final Composite parent) {
@@ -146,17 +150,34 @@ public final class BrowserWrapper implements IDisposable {
          @Override
          public void changing(final LocationEvent event) {
             final var targetURI = MiscUtils.toURI(event.location);
-            if (targetURI != null) {
-               final var shouldOverrideNavigation = BrowserWrapper.this.shouldOverrideNavigation;
-               try {
-                  if (shouldOverrideNavigation != null && shouldOverrideNavigation.test(targetURI)) {
-                     // A cancelled navigation keeps the current document, so its bridge stays valid.
+            final var preview = previewDocument;
+            final var check = retiredPageCheck;
+            final var override = shouldOverrideNavigation;
+            try {
+               if (preview != null && check != null) {
+                  // Only the history check can ignore a malformed fragment. Other handlers need the original URI.
+                  final var document = targetURI == null ? previewDocumentUri(event.location) : targetURI;
+                  if (document != null && check.test(preview, document)) {
                      event.doit = false;
+                     resumeAfterCancelledBack(preview);
                      return;
                   }
-               } catch (final RuntimeException ex) {
-                  Plugin.log().warn(ex, "Cannot handle browser navigation to [" + targetURI + "].");
                }
+               if (targetURI != null && override != null && override.test(targetURI)) {
+                  // A cancelled navigation keeps the current document, so its bridge stays valid.
+                  event.doit = false;
+                  return;
+               }
+            } catch (final RuntimeException ex) {
+               Plugin.log().warn(ex, "Cannot handle browser navigation to [" + targetURI + "].");
+            }
+
+            final var current = pendingNavigation;
+            if (event.top && current != null && current.started && targetURI != null && "mailto".equalsIgnoreCase(targetURI.getScheme())) {
+               // WebView2 can stop loading without sending SWT's completion event when a mail link opens.
+               browser.getDisplay().asyncExec(current::finishAfterMailLink);
+            } else {
+               trackNavigation(event.location, event.top);
             }
 
             final var svgSavingDocument = BrowserWrapper.this.svgSavingDocument;
@@ -167,6 +188,14 @@ public final class BrowserWrapper implements IDisposable {
                // navigate to any other document, including navigation initiated by the preview's own JavaScript.
                BrowserWrapper.this.svgSavingDocument = null;
                setSvgSavingEnabled(false);
+            }
+         }
+
+         @Override
+         public void changed(final LocationEvent event) {
+            // IE and WebKit identify the top frame only on commit. Ignore delayed notifications from an older document.
+            if (event.top && Objects.equals(event.location, browser.getUrl())) {
+               trackNavigation(event.location, true);
             }
          }
       });
@@ -287,6 +316,25 @@ public final class BrowserWrapper implements IDisposable {
       return document != null && shown != null && isSameDocument(document, shown);
    }
 
+   private static @Nullable URI previewDocumentUri(final @Nullable String location) {
+      if (location == null)
+         return null;
+      // A browser fragment can contain another '#'. Ignore only the fragment before strict parsing.
+      // SVG authorization still checks the complete location in isShowing().
+      final int hash = location.indexOf('#');
+      return MiscUtils.toURI(hash < 0 ? location : location.substring(0, hash));
+   }
+
+   private boolean matchesPreview(final URI preview, final @Nullable String location) {
+      final var document = previewDocumentUri(location);
+      return document != null && isSameDocument(preview, document);
+   }
+
+   /** Prevents Back from replacing the active preview with a superseded revision of the same editor. */
+   public void setRetiredPageCheck(final BiPredicate<URI, URI> check) {
+      retiredPageCheck = check;
+   }
+
    public boolean isSameDocument(final URI left, final URI right) {
       return MiscUtils.isSameDocument(left, right, fileUrlCharset);
    }
@@ -348,6 +396,7 @@ public final class BrowserWrapper implements IDisposable {
          if (browser.isDisposed())
             return false;
 
+         cancelNavigation();
          svgSavingDocument = null;
          setSvgSavingEnabled(false);
          return browser.setText(content);
@@ -384,7 +433,94 @@ public final class BrowserWrapper implements IDisposable {
       return navigateTo(target.toString(), enableSvgSaving ? target : null);
    }
 
-   private ProgressListener onPageLoaded = new ProgressAdapter() {};
+   /** Owns one SWT load and the last selection made before its preview is ready. */
+   private final class Navigation extends ProgressAdapter {
+      final CompletableFuture<@Nullable Void> loaded = new CompletableFuture<>();
+      boolean started;
+      @Nullable
+      String pendingReveal;
+
+      @Override
+      public void completed(final ProgressEvent event) {
+         finish();
+      }
+
+      private void finishAfterMailLink() {
+         if (pendingNavigation != this || browser.isDisposed())
+            return;
+         try {
+            if (!Boolean.TRUE.equals(browser.evaluate("return document.readyState === 'complete';")))
+               return;
+         } catch (final SWTException ex) {
+            Plugin.log().warn(ex, "Cannot check preview readiness after a mail link.");
+            return;
+         }
+         finish();
+      }
+
+      private void finish() {
+         // SWT can deliver the previous load's completion to the new progress listener.
+         final var preview = previewDocument;
+         if (pendingNavigation != this || preview != null && !matchesPreview(preview, browser.getUrl()))
+            return;
+         browser.removeProgressListener(this);
+         if (preview != null) {
+            svgSavingDocument = isShowing(preview) ? preview : null;
+            setSvgSavingEnabled(svgSavingDocument != null);
+         }
+         // The renderer restores zoom and scroll on completion. A later user choice takes precedence.
+         loaded.complete(null);
+         if (pendingNavigation == this) {
+            pendingNavigation = null;
+            final var target = pendingReveal;
+            if (target != null) {
+               scrollToElement(target);
+            }
+         }
+      }
+   }
+
+   private void resumeAfterCancelledBack(final URI preview) {
+      final var current = pendingNavigation;
+      if (current == null || !current.started || !"ie".equals(browser.getBrowserType()))
+         return;
+      // IE stops the unfinished document even when Back is vetoed. Reload it after the event, preserving queued selections.
+      browser.getDisplay().asyncExec(() -> {
+         if (pendingNavigation == current && !browser.isDisposed() && matchesPreview(preview, browser.getUrl())) {
+            browser.refresh();
+         }
+      });
+   }
+
+   private void trackNavigation(final @Nullable String location, final boolean top) {
+      final var current = pendingNavigation;
+      final var preview = previewDocument;
+      if (preview == null || current == null || current.loaded.isDone())
+         return;
+      if (matchesPreview(preview, location)) {
+         current.started = true;
+      } else if (top && current.started) {
+         // Ignore stale events until our load starts. Leaving it cancels queued selections, but Back can show it again.
+         cancelPendingNavigation();
+      }
+   }
+
+   private void cancelNavigation() {
+      previewDocument = null;
+      cancelPendingNavigation();
+   }
+
+   private void cancelPendingNavigation() {
+      final var current = pendingNavigation;
+      pendingNavigation = null;
+      if (current != null && !current.loaded.isDone()) {
+         if (!browser.isDisposed()) {
+            browser.removeProgressListener(current);
+         }
+         // Cancellation skips the renderer's success-only scroll restoration and cache retirement.
+         current.loaded.cancel(false);
+      }
+   }
 
    public CompletionStage<@Nullable Void> navigateTo(final String url) {
       return navigateTo(url, null);
@@ -393,23 +529,16 @@ public final class BrowserWrapper implements IDisposable {
    private CompletionStage<@Nullable Void> navigateTo(final String url, final @Nullable URI svgSavingTarget) {
       return UI.supply(() -> {
          if (browser.isDisposed())
-            return CompletableFuture.failedStage(new IllegalStateException("Browser is already disposed"));
+            return CompletableFuture.failedFuture(new CancellationException("Browser is already disposed"));
 
-         browser.removeProgressListener(onPageLoaded);
-
-         final var future = new CompletableFuture<@Nullable Void>();
-         onPageLoaded = new ProgressAdapter() {
-            @Override
-            public void completed(final ProgressEvent event) {
-               browser.removeProgressListener(this);
-               if (isShowing(svgSavingTarget)) {
-                  svgSavingDocument = svgSavingTarget;
-                  setSvgSavingEnabled(true);
-               }
-               future.complete(null);
-            }
-         };
-         browser.addProgressListener(onPageLoaded);
+         // setUrl can dispatch events synchronously. Save the old target before publishing the new one in case setUrl fails.
+         // CHECKSTYLE:IGNORE MoveVariableInsideIf FOR NEXT LINE
+         final var previousPreview = previewDocument;
+         cancelPendingNavigation();
+         previewDocument = svgSavingTarget;
+         final var current = new Navigation();
+         pendingNavigation = current;
+         browser.addProgressListener(current);
 
          // Remove the bridge before loading passthrough content. For generated previews, the completion listener installs
          // it only after confirming that the browser did not redirect to another document.
@@ -417,11 +546,13 @@ public final class BrowserWrapper implements IDisposable {
             svgSavingDocument = null;
             setSvgSavingEnabled(false);
          }
-         if (browser.setUrl(url))
-            return future;
-
-         browser.removeProgressListener(onPageLoaded);
-         return CompletableFuture.failedStage(new IllegalStateException("Failed to navigate to " + url + " for an unknown reason."));
+         if (!browser.setUrl(url)) {
+            browser.removeProgressListener(current);
+            pendingNavigation = null;
+            previewDocument = previousPreview;
+            current.loaded.completeExceptionally(new IllegalStateException("Failed to navigate to " + url + " for an unknown reason."));
+         }
+         return current.loaded;
       });
    }
 
@@ -451,6 +582,72 @@ public final class BrowserWrapper implements IDisposable {
       UI.run(() -> browser.execute(String.format("window.scrollTo(%d, %d);", pos.get1(), pos.get2())));
    }
 
+   /**
+    * Reveals the last requested target after the generated page has loaded. Never send local heading IDs to a linked page.
+    */
+   public void scrollToElement(final String id) {
+      UI.run(() -> {
+         final var preview = previewDocument;
+         if (preview == null || browser.isDisposed())
+            return;
+         final var current = pendingNavigation;
+         if (current != null) {
+            current.pendingReveal = id;
+            return;
+         }
+         if (!matchesPreview(preview, browser.getUrl()))
+            return;
+
+         // The page records the actual engine, including on cache hits or after an offline fallback.
+         browser.execute("""
+            (function() {
+              if (location.protocol !== 'file:' || !document.body) return;
+              var prefix = document.body.getAttribute('data-previewer-anchor-prefix') || '';
+              var target = prefix + %s;
+              var element = document.getElementById(target);
+              // Raw HTML can shadow a Markdown heading. Keep the selector fixed so the ID needs no CSS escaping.
+              if (!prefix && element && element.getAttribute('data-previewer-heading') !== 'true' && document.querySelectorAll) {
+                var headings = document.querySelectorAll('[data-previewer-heading="true"]');
+                for (var i = 0; i < headings.length; i++) {
+                  if (headings[i].id === target) {
+                    element = headings[i];
+                    break;
+                  }
+                }
+              }
+              if (!element) return;
+              // A hidden heading has no layout box until its enclosing details elements are open.
+              for (var parent = element.parentElement; parent; parent = parent.parentElement) {
+                if (parent.tagName === 'DETAILS') parent.open = true;
+              }
+              element.scrollIntoView();
+            })();
+            """.formatted(toJsStringLiteral(id)));
+      });
+   }
+
+   static String toJsStringLiteral(final String value) {
+      final var sb = new StringBuilder(value.length() + 2).append('\'');
+      for (int i = 0; i < value.length(); i++) {
+         final char ch = value.charAt(i);
+         switch (ch) {
+            case '\\' -> sb.append("\\\\");
+            case '\'' -> sb.append("\\'");
+            case '\n' -> sb.append("\\n");
+            case '\r' -> sb.append("\\r");
+            case '<', '>', '&', '\u2028', '\u2029' -> sb.append(String.format("\\u%04x", (int) ch));
+            default -> {
+               if (ch < 0x20) {
+                  sb.append(String.format("\\u%04x", (int) ch));
+               } else {
+                  sb.append(ch);
+               }
+            }
+         }
+      }
+      return sb.append('\'').toString();
+   }
+
    public float getZoom() {
       return UI.supply(() -> {
          if (browser.evaluate("""
@@ -471,6 +668,7 @@ public final class BrowserWrapper implements IDisposable {
 
    @Override
    public void dispose() {
+      cancelNavigation();
       webLinkListener.dispose();
       final var saveSvgFunction = this.saveSvgFunction;
       if (saveSvgFunction != null) {
