@@ -19,9 +19,9 @@ import org.eclipse.swt.widgets.Display;
  *
  * @author Sebastian Thomschke
  */
-final class BrowserTestSupport {
+public final class BrowserTestSupport {
 
-   static Browser createBrowser(final Composite parent) {
+   public static Browser createBrowser(final Composite parent) {
       final var engine = System.getProperty("previewer.tests.browser");
       int style = "edge".equals(engine) ? SWT.EDGE : SWT.NONE;
       if ("ie".equals(engine)) {
@@ -38,7 +38,12 @@ final class BrowserTestSupport {
       return browser;
    }
 
-   static void await(final Display display, final BooleanSupplier condition) throws InterruptedException {
+   /** Use the selected engine directly without consulting the plugin preference store. */
+   public static BrowserWrapper wrap(final Browser browser) {
+      return new BrowserWrapper(browser);
+   }
+
+   public static void await(final Display display, final BooleanSupplier condition) throws InterruptedException {
       final long deadline = System.nanoTime() + 12_000_000_000L;
       while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
          if (!display.readAndDispatch()) {

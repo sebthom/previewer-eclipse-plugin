@@ -216,8 +216,8 @@ class OutlinePageCacheTest {
    void rejectsFailedNavigationBeforePublishingTheOutline() {
       final var rejected = new IllegalStateException("Browser rejected URL");
       final var restored = new AtomicBoolean();
-      final var failure = assertThrows(IOException.class, () -> ExtensibleHtmlPreviewRenderer.onPageLoad(CompletableFuture.failedStage(
-         rejected), () -> restored.set(true)));
+      final var failure = assertThrows(IOException.class, () -> HtmlPageNavigation.onPageLoad(CompletableFuture.failedStage(rejected),
+         () -> restored.set(true)));
       assertSame(rejected, failure.getCause());
       assertFalse(restored.get());
    }
@@ -227,11 +227,11 @@ class OutlinePageCacheTest {
       final var restored = new AtomicBoolean();
       final var cancelled = new CompletableFuture<@Nullable Void>();
       cancelled.cancel(false);
-      assertFalse(ExtensibleHtmlPreviewRenderer.onPageLoad(cancelled, () -> restored.set(true)));
+      assertFalse(HtmlPageNavigation.onPageLoad(cancelled, () -> restored.set(true)));
       assertFalse(restored.get());
 
       final var pending = new CompletableFuture<@Nullable Void>();
-      assertTrue(ExtensibleHtmlPreviewRenderer.onPageLoad(pending, () -> restored.set(true)));
+      assertTrue(HtmlPageNavigation.onPageLoad(pending, () -> restored.set(true)));
       assertFalse(restored.get());
       pending.complete(null);
       assertTrue(restored.get());

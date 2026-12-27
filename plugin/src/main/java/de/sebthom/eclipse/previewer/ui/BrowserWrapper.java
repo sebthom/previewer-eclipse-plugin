@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -407,7 +408,15 @@ public final class BrowserWrapper implements IDisposable {
       return navigateTo(target, false);
    }
 
-   public CompletionStage<@Nullable Void> navigateTo(Path target, final boolean enableSvgSaving) {
+   public CompletionStage<@Nullable Void> navigateTo(final Path target, final boolean enableSvgSaving) {
+      return prepareNavigation(target, enableSvgSaving).get();
+   }
+
+   /**
+    * Resolve the file URL on the calling thread so the render worker can finish filesystem work before dispatching
+    * to SWT. Calling the returned supplier starts the load with the original SVG permission.
+    */
+   public Supplier<CompletionStage<@Nullable Void>> prepareNavigation(Path target, final boolean enableSvgSaving) {
       if (SystemUtils.IS_OS_WINDOWS && target.toString().contains("~")) {
          try {
             target = target.toRealPath(); // resolve 8.3 short paths, this is required to make save/restore BrowserScrollPos work reliably
@@ -422,7 +431,8 @@ public final class BrowserWrapper implements IDisposable {
             target = Path.of(Character.toUpperCase(path.charAt(0)) + path.substring(1));
          }
       }
-      return navigateTo(target.toUri(), enableSvgSaving);
+      final var uri = target.toUri();
+      return () -> navigateTo(uri, enableSvgSaving);
    }
 
    public CompletionStage<@Nullable Void> navigateTo(final URI target) {
@@ -562,6 +572,10 @@ public final class BrowserWrapper implements IDisposable {
 
    public Tuple2<Integer, Integer> getScrollPos() {
       return UI.supply(() -> {
+         // A refresh can reach SWT after the preview closed while the worker was resolving the file URL.
+         if (browser.isDisposed())
+            return Tuple2.create(0, 0);
+
          try {
             if (browser.evaluate("""
                   return window.pageXOffset || (document.documentElement

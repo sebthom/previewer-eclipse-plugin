@@ -15,9 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.SystemUtils;
@@ -43,8 +40,6 @@ import de.sebthom.eclipse.previewer.renderer.PreviewRendererExtension;
 import de.sebthom.eclipse.previewer.ui.BrowserWrapper;
 import de.sebthom.eclipse.previewer.util.MiscUtils;
 import de.sebthom.eclipse.previewer.util.StringUtils;
-import net.sf.jstuff.core.collection.LRUMap;
-import net.sf.jstuff.core.collection.tuple.Tuple2;
 import net.sf.jstuff.core.functional.ThrowingFunction;
 
 /**
@@ -66,15 +61,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       boolean openLocalFileLink(Path path, URI target);
    }
 
-   private static final class PageState {
-      Tuple2<Integer, Integer> scrollPos = Tuple2.create(0, 0);
-      float zoomLevel = 1.0f;
-   }
-
    private static final Path RENDER_CACHE_ROOT = SystemUtils.getJavaIoTmpDir().toPath().resolve(Plugin.PLUGIN_ID);
-
-   private LRUMap<String, PageState> pageStates = new LRUMap<>(500);
-   private @Nullable String currentPageStateKey;
 
    private final RenderCache renderCacheOfEditors = new RenderCacheUsingSourceContentHash("render_cache_editors");
    private final RenderCache renderCacheOfFiles = new RenderCacheByLastModified("render_cache_files");
@@ -84,8 +71,8 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
    private PreviewRendererExtension<HtmlPreviewRenderer> passthroughXmlRenderer = lateNonNull();
 
    private BrowserWrapper browser = lateNonNull();
+   private HtmlPageNavigation navigation = lateNonNull();
    private @Nullable LocalFileLinkHandler localFileLinkHandler;
-   private @Nullable Path currentRenderedContentPath;
    private final OutlinePageCache outlinePages = new OutlinePageCache(RENDER_CACHE_ROOT.resolve("outline_pages"));
    private OutlinePageCache.@Nullable Page outlinePage;
    private final IPropertyChangeListener onPreferenceChanged = event -> {
@@ -120,6 +107,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       // Created first: it is the step most likely to fail, for example without a WebView2 runtime, and nothing needs
       // releasing yet at that point.
       browser = new BrowserWrapper(parent);
+      navigation = new HtmlPageNavigation(browser, outlinePages::loaded);
       browser.setRetiredPageCheck((current, target) -> outlinePages.isRetiredPage(current, target, browser::isSameDocument));
       // Native navigation includes automatic frame loads; only link activation may open an external web browser.
       browser.setShouldOverrideNavigation(this::tryOpenLocalFileLink);
@@ -155,7 +143,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       if (path == null)
          return false;
 
-      final boolean internalNavigation = isInternalNavigation(path);
+      final boolean internalNavigation = navigation.isInternalNavigation(path);
       final boolean sameDocumentNavigation = isSameDocumentNavigation(target, path);
       if (internalNavigation || sameDocumentNavigation || isRenderCachePath(path))
          return false;
@@ -163,16 +151,6 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
       final URI targetWithoutFragment = path.toUri();
       final var handler = localFileLinkHandler;
       return handler != null && handler.openLocalFileLink(path, targetWithoutFragment);
-   }
-
-   private boolean isInternalNavigation(final Path target) {
-      final var currentRenderedContentPath = this.currentRenderedContentPath;
-      if (currentRenderedContentPath == null)
-         return false;
-
-      // SWT/WebView can report more than one navigation event for the generated preview page. Keep treating the current
-      // rendered output as an internal page load so it is never opened as a linked file editor.
-      return currentRenderedContentPath.equals(target);
    }
 
    private static @Nullable Path toRegularFilePath(final URI target) {
@@ -183,23 +161,14 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
          final Path path = Path.of(MiscUtils.withoutFragment(target));
          if (!Files.isRegularFile(path))
             return null;
-         return toCanonicalPath(path);
+         return HtmlPageNavigation.toCanonicalPath(path);
       } catch (final RuntimeException ex) {
          return null;
       }
    }
 
    private static boolean isRenderCachePath(final Path path) {
-      return path.startsWith(toCanonicalPath(RENDER_CACHE_ROOT));
-   }
-
-   private static Path toCanonicalPath(final Path path) {
-      final Path absolutePath = path.toAbsolutePath().normalize();
-      try {
-         return absolutePath.toRealPath();
-      } catch (final IOException ex) {
-         return absolutePath;
-      }
+      return path.startsWith(HtmlPageNavigation.toCanonicalPath(RENDER_CACHE_ROOT));
    }
 
    private boolean isSameDocumentNavigation(final URI target, final Path targetPath) {
@@ -256,75 +225,12 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
 
    @Override
    public float getZoom() {
-      final var pageStateKey = currentPageStateKey;
-      if (pageStateKey == null)
-         return 1.0f;
-      final var pageState = pageStates.get(pageStateKey);
-      return pageState == null ? 1.0f : pageState.zoomLevel;
-   }
-
-   private PageState getOrCreatePageState(final String pageStateKey) {
-      // TODO: Map.computeIfAbsent has a nullable return contract, but this mapping function always creates a PageState.
-      return asNonNull(pageStates.computeIfAbsent(pageStateKey, key -> new PageState()));
+      return navigation.getZoom();
    }
 
    @Override
-   public synchronized void setZoom(final float level) {
-      final var pageStateKey = currentPageStateKey;
-      if (pageStateKey != null) {
-         final var pageState = getOrCreatePageState(pageStateKey);
-         pageState.zoomLevel = level;
-         browser.setZoom(level);
-      }
-   }
-
-   static boolean onPageLoad(final CompletionStage<@Nullable Void> load, final Runnable onLoaded) throws IOException {
-      // SWT can reject a URL immediately. Surface that failure before publishing an outline, without waiting for the page.
-      try {
-         load.toCompletableFuture().getNow(null);
-      } catch (final CancellationException ex) {
-         return false;
-      } catch (final CompletionException ex) {
-         throw new IOException(ex.getCause());
-      }
-      load.thenRun(onLoaded);
-      return true;
-   }
-
-   private synchronized boolean navigateTo(final ContentSource source, final Path renderedContentPath, final boolean enableSvgSaving)
-         throws IOException {
-      final var pageStateKey = currentPageStateKey;
-      if (pageStateKey != null) {
-         final var pageState = pageStates.get(pageStateKey);
-         if (pageState != null) {
-            pageState.scrollPos = browser.getScrollPos();
-         }
-      }
-
-      final var targetKey = source.path().toString();
-      final var pageState = getOrCreatePageState(targetKey);
-      // The local link handler can run inside setUrl, before the browser reports whether it accepted the navigation.
-      final var previousPath = currentRenderedContentPath;
-      currentRenderedContentPath = toCanonicalPath(renderedContentPath);
-      boolean accepted = false;
-      try {
-         accepted = onPageLoad(browser.navigateTo(renderedContentPath, enableSvgSaving), () -> {
-            outlinePages.loaded(renderedContentPath);
-            if (pageState.zoomLevel != 1.0f) {
-               browser.setZoom(pageState.zoomLevel);
-            }
-            if (pageState.scrollPos.get1() > 0 || pageState.scrollPos.get2() > 0) {
-               browser.setScrollPos(pageState.scrollPos);
-            }
-         });
-         return accepted;
-      } finally {
-         if (accepted) {
-            currentPageStateKey = targetKey;
-         } else {
-            currentRenderedContentPath = previousPath;
-         }
-      }
+   public void setZoom(final float level) {
+      navigation.setZoom(level);
    }
 
    @Override
@@ -358,7 +264,7 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
                // Disposal invalidates the host request. Only genuine renderer or disk failures belong in the error log.
                return false;
             }
-            if (!navigateTo(source, page.path(), true))
+            if (!navigation.navigateTo(path, page.path(), true))
                return false;
             outlinePage = page;
             return true;
@@ -366,18 +272,18 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
          final var renderedContentPath = asNonNull(forceCacheUpdate //
                ? renderCache.replace(source, renderHtml, "html")
                : renderCache.computeIfAbsent(source, renderHtml, "html"));
-         return navigateTo(source, renderedContentPath, true);
+         return navigation.navigateTo(path, renderedContentPath, true);
       }
 
       // Passthrough HTML/XML is source content rather than renderer-generated UI, so it must not receive the native
       // filesystem bridge that generated preview pages use for their validated SVG download controls.
       if (source.isSynced()) {
          if (passthroughHtmlRenderer.supports(source) || passthroughXmlRenderer.supports(source)) {
-            return navigateTo(source, path, false);
+            return navigation.navigateTo(path, path, false);
          }
       } else {
          if (passthroughHtmlRenderer.supports(source)) {
-            return navigateTo(source, asNonNull(renderCache.computeIfAbsent(source, sourceArg -> {
+            return navigation.navigateTo(path, asNonNull(renderCache.computeIfAbsent(source, sourceArg -> {
                final var htmlBuilder = new StringBuilder();
                htmlBuilder.append(source.contentAsString());
                adjustHTML(path, htmlBuilder);
@@ -386,7 +292,8 @@ public class ExtensibleHtmlPreviewRenderer implements PreviewRenderer {
          }
 
          if (passthroughXmlRenderer.supports(source)) {
-            return navigateTo(source, asNonNull(renderCache.computeIfAbsent(source, sourceArg -> source.contentAsString(), "xml")), false);
+            final var xml = asNonNull(renderCache.computeIfAbsent(source, sourceArg -> source.contentAsString(), "xml"));
+            return navigation.navigateTo(path, xml, false);
          }
       }
       return false;

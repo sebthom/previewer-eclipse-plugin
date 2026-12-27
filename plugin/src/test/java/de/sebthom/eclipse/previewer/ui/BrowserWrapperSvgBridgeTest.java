@@ -164,6 +164,9 @@ class BrowserWrapperSvgBridgeTest {
 
       current.dispose();
       wrapper = null;
+      final var scrollPos = current.getScrollPos();
+      assertEquals(0, scrollPos.get1());
+      assertEquals(0, scrollPos.get2());
       assertTrue(current.navigateTo(first, true).toCompletableFuture().isCancelled());
    }
 
