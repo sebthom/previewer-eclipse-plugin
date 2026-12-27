@@ -179,11 +179,7 @@ public final class BrowserWrapper implements IDisposable {
          Plugin.log().warn("Ignoring an SVG download request from a document that is not the generated preview.");
          return false;
       }
-      if (arguments.length != 1 || !(arguments[0] instanceof final String svgContent)) {
-         Plugin.log().warn("Ignoring an invalid SVG download request from the preview browser.");
-         return false;
-      }
-      if (!isSvgDocument(svgContent)) {
+      if (arguments.length != 1 || !(arguments[0] instanceof final String svgContent) || !isSvgDocument(svgContent)) {
          Plugin.log().warn("Ignoring an invalid SVG download request from the preview browser.");
          return false;
       }
